@@ -144,6 +144,8 @@ code{background:var(--chip);padding:2px 6px;border-radius:6px;font-size:14px;ove
           <div><label for="pts">Points for correct</label><select id="pts"><option>1</option><option>2</option><option>3</option><option>5</option><option>10</option></select></div>
           <div><label for="pen">Points lost if wrong</label><select id="pen"><option>0</option><option>1</option><option>2</option></select></div>
         </div>
+        <label class="chk"><input type="checkbox" id="queueMode"> Let players line up to buzz</label>
+        <p class="muted small" style="margin:4px 0 0 32px">Players can buzz any time to get in line. If someone guesses wrong, they're out for that song and the next person in line gets a turn.</p>
         <label class="chk"><input type="checkbox" id="autoPause" checked> Pause the music when someone buzzes</label>
         <label class="chk"><input type="checkbox" id="sound" checked> Play a buzzer sound on this screen</label>
         <div class="row" style="margin-top:16px"><button class="tiny ghost" id="logout">Sign out of Spotify</button></div>
@@ -211,7 +213,7 @@ code{background:var(--chip);padding:2px 6px;border-radius:6px;font-size:14px;ove
   let host = store.get('host_game'), game = null, players = [], stopWatch = null, lastBuzz = null, hideAns = false;
   let deviceId = store.get('sp_device') || '', webPlayer = null, webDeviceId = null, me = null;
   const saveQ = () => { store.set('host_queue', queue); store.set('host_idx', idx); };
-  const settings = ['startAt', 'pts', 'pen', 'autoPause', 'sound'];
+  const settings = ['startAt', 'pts', 'pen', 'autoPause', 'sound', 'queueMode'];
   const saved = store.get('host_settings') || {};
   settings.forEach(k => { const el = $('#' + k); if (saved[k] !== undefined) el.type === 'checkbox' ? el.checked = saved[k] : el.value = saved[k];
     el.onchange = () => { const o = {}; settings.forEach(s => { const e = $('#' + s); o[s] = e.type === 'checkbox' ? e.checked : e.value; }); store.set('host_settings', o); }; });
@@ -333,6 +335,7 @@ code{background:var(--chip);padding:2px 6px;border-radius:6px;font-size:14px;ove
   async function newGame() {
     try {
       host = await rpc('buzz_create_game'); store.set('host_game', host); idx = -1; saveQ(); watch();
+      if ($('#queueMode').checked) syncQueueMode();
     } catch (err) { toast(err.message); }
   }
   function watch() {
@@ -346,6 +349,8 @@ code{background:var(--chip);padding:2px 6px;border-radius:6px;font-size:14px;ove
     }, p => { players = p; render(); });
   }
   $('#newGame').onclick = newGame;
+  const syncQueueMode = () => host && act('settings', { queue_mode: $('#queueMode').checked }).catch(err => toast(err.message));
+  $('#queueMode').addEventListener('change', syncQueueMode);
   $('#endGame').onclick = async () => { if (!host) return; if ($('#endGame').dataset.sure !== '1') { $('#endGame').dataset.sure = '1'; $('#endGame').textContent = 'Tap again to end'; setTimeout(() => { $('#endGame').dataset.sure = ''; $('#endGame').textContent = 'End game'; }, 3000); return; }
     try { await act('end'); } catch {} pause(); if (stopWatch) stopWatch(); host = null; game = null; store.del('host_game'); render(); };
   const joinLink = () => location.origin + '/?code=' + (host?.code || '');
@@ -364,7 +369,10 @@ code{background:var(--chip);padding:2px 6px;border-radius:6px;font-size:14px;ove
   const cur = () => queue[idx];
   const answer = by => ({ title: cur()?.title || '', artist: cur()?.artist || '', art: cur()?.art || '', ...(by ? { by } : {}) });
   $('#okBtn').onclick = async () => { const p = players.find(x => x.id === game?.buzz_player_id); try { await act('correct', { points: +$('#pts').value, answer: answer(p?.name) }); } catch (err) { toast(err.message); } };
-  $('#noBtn').onclick = async () => { try { await act('wrong', { penalty: +$('#pen').value, reopen: true }); resume(); } catch (err) { toast(err.message); } };
+  $('#noBtn').onclick = async () => {
+    const waiting = (game?.buzz_queue || []).filter(id => id !== game?.buzz_player_id).length;
+    try { await act('wrong', { penalty: +$('#pen').value, reopen: true }); if (!waiting) resume(); } catch (err) { toast(err.message); }
+  };
   $('#revealBtn').onclick = async () => { if (idx < 0) return; try { await act('reveal', { answer: answer() }); } catch (err) { toast(err.message); } };
   $('#lockBtn').onclick = async () => { try { await act(game?.status === 'open' ? 'lock' : 'reopen'); } catch (err) { toast(err.message); } };
   $('#pauseBtn').onclick = pause;
@@ -438,7 +446,10 @@ code{background:var(--chip);padding:2px 6px;border-radius:6px;font-size:14px;ove
     const buzzer = players.find(p => p.id === game?.buzz_player_id);
     const outNames = (game?.locked_out || []).map(id => players.find(p => p.id === id)?.name).filter(Boolean);
     let bb = '';
-    if (st === 'locked' && buzzer) bb = `<div class="buzzed" role="alert"><div class="small" style="font-weight:700">Buzzed in first</div><div class="who">${esc(buzzer.name)}</div><div class="small">Did they get the song and the artist?</div></div>`;
+    const line = (game?.buzz_queue || []).filter(id => id !== game?.buzz_player_id).map(id => players.find(p => p.id === id)?.name).filter(Boolean);
+    if (st === 'locked' && buzzer) bb = `<div class="buzzed" role="alert"><div class="small" style="font-weight:700">${outNames.length ? 'Next in line' : 'Buzzed in first'}</div><div class="who">${esc(buzzer.name)}</div><div class="small">Did they get the song and the artist?</div></div>`
+      + (line.length ? `<p style="margin:6px 0"><strong>Up next:</strong> ${line.map((n, i) => (i + 2) + '. ' + esc(n)).join(' · ')}</p>` : game?.queue_mode ? '<p class="muted small" style="margin:6px 0">Others can still buzz to get in line.</p>' : '')
+      + (outNames.length ? `<p class="muted small" style="margin:0">Out this song: ${esc(outNames.join(', '))}</p>` : '');
     else if (st === 'open') bb = `<p class="muted">Waiting for a buzz…${outNames.length ? ' Out this song: ' + esc(outNames.join(', ')) : ''}</p>`;
     else if (st === 'scored') bb = `<p><strong>${esc(game.answer?.by ? game.answer.by + ' got it!' : 'Answer revealed to players')}</strong></p>`;
     else if (st === 'locked') bb = '<p class="muted">Buzzers are paused.</p>';
@@ -468,7 +479,7 @@ code{background:var(--chip);padding:2px 6px;border-radius:6px;font-size:14px;ove
     try { me = await sp('/me'); $('#spUser').textContent = 'Spotify: ' + (me.display_name || me.id); }
     catch (err) { $('#spErr').textContent = err.message; return showSetup(); }
     $('#spSetup').classList.add('hide'); $('#app').classList.remove('hide');
-    if (host) watch(); else await newGame();
+    if (host) { watch(); syncQueueMode(); } else await newGame();
     render(); loadDevices();
   }
   boot();

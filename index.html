@@ -111,11 +111,14 @@
     const b = $('#buzz'), s = $('#status');
     b.classList.remove('live', 'mine'); b.disabled = true; b.textContent = 'BUZZ';
     const out = game.locked_out?.includes(me.player_id);
+    const linePos = (game.buzz_queue || []).indexOf(me.player_id) + 1;
     const st = game.status;
     if (st === 'lobby') s.textContent = 'You’re in! Waiting for the first song…';
-    else if (st === 'open' && out) s.textContent = 'Wrong guess — you’re out for this song.';
+    else if ((st === 'open' || st === 'locked') && out) s.textContent = 'Wrong guess — you’re out for this song.';
     else if (st === 'open') { s.textContent = 'Listen… buzz when you know it!'; b.disabled = pressing; b.classList.add('live'); }
     else if (st === 'locked' && game.buzz_player_id === me.player_id) { s.textContent = 'You’re up! Say the song and the artist.'; b.classList.add('mine'); b.textContent = 'YOU!'; }
+    else if (st === 'locked' && game.buzz_player_id && linePos > 1) { s.textContent = `You’re #${linePos} in line. ${nameOf(game.buzz_player_id)} is guessing…`; b.classList.add('mine'); b.textContent = '#' + linePos; }
+    else if (st === 'locked' && game.buzz_player_id && game.queue_mode) { s.textContent = nameOf(game.buzz_player_id) + ' is guessing. Buzz to get in line!'; b.disabled = pressing; b.classList.add('live'); }
     else if (st === 'locked' && game.buzz_player_id) s.textContent = nameOf(game.buzz_player_id) + ' buzzed in';
     else if (st === 'locked') s.textContent = 'Buzzers paused';
     else if (st === 'scored') s.textContent = game.answer?.by ? game.answer.by + ' got it!' : 'Nobody got that one';
@@ -134,12 +137,15 @@
   }
 
   async function press() {
-    if (!me || !game || game.status !== 'open' || pressing || game.locked_out?.includes(me.player_id)) return;
+    if (!me || !game || pressing || game.locked_out?.includes(me.player_id) || game.buzz_queue?.includes(me.player_id)) return;
+    const canLineUp = game.queue_mode && game.status === 'locked' && game.buzz_player_id;
+    if (game.status !== 'open' && !canLineUp) return;
     pressing = true; const b = $('#buzz'); b.classList.add('pressed'); b.disabled = true;
     try {
       const r = await rpc('buzz_press', { p_player_id: me.player_id, p_secret: me.player_secret });
-      if (r.won) { try { navigator.vibrate?.(200); } catch {} game = { ...game, status: 'locked', buzz_player_id: me.player_id }; }
-      else toast('Too slow — someone beat you!');
+      if (r.won) { try { navigator.vibrate?.(200); } catch {} game = { ...game, status: 'locked', buzz_player_id: me.player_id, buzz_queue: [me.player_id] }; }
+      else if (r.queued) { try { navigator.vibrate?.(80); } catch {} game = { ...game, buzz_queue: [...(game.buzz_queue || []), me.player_id] }; toast(`You’re #${r.position} in line`); }
+      else toast(game.queue_mode ? 'Buzzers are closed right now' : 'Too slow — someone beat you!');
     } catch (err) { toast(err.message); }
     pressing = false; b.classList.remove('pressed'); render();
   }
